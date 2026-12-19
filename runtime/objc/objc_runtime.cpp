@@ -2653,29 +2653,83 @@ void register_macho_objc_metadata(const loader::LoadedImage& img) {
         uint64_t protocols;
         uint64_t instance_properties;
     };
-    size_t categories = 0, categories_without_class = 0;
+    // Category metadata is guest-controlled Mach-O data. Do not dereference a category, class or method-list
+    // pointer until its complete range is known to be in a readable segment of this image. normalize_class() alone
+    // is not a validator: unknown pointers are intentionally returned unchanged for normal runtime callers.
+    auto image_readable = [&img](const void* ptr, size_t bytes) {
+        if (!ptr || bytes == 0) return false;
+        const uintptr_t p = reinterpret_cast<uintptr_t>(ptr);
+        if (p > UINTPTR_MAX - bytes) return false;
+        for (const auto& seg : img.mapped_segments) {
+            if ((seg.initprot & 1u) == 0 || p < seg.start) continue; // VM_PROT_READ
+            const uintptr_t off = p - seg.start;
+            if (off <= seg.size && bytes <= seg.size - off) return true;
+        }
+        return false;
+    };
+    auto known_class = [](uint64_t raw) -> ObjcClass* {
+        if (!raw) return nullptr;
+        if (ObjcClass* mapped = raw_map_find(reinterpret_cast<void*>(raw))) return mapped;
+        auto* candidate = reinterpret_cast<ObjcClass*>(raw);
+        std::lock_guard lock(g_objc_mtx);
+        for (const auto& entry : g_classes) {
+            if (entry.second == candidate) return candidate;
+        }
+        return nullptr;
+    };
+    auto attach_checked_methods = [&image_readable](ObjcClass* target, uint64_t address) {
+        if (!target || !address) return;
+        const auto* list = reinterpret_cast<const RawObjcMethodList*>(address);
+        if (!image_readable(list, sizeof(RawObjcMethodList))) return;
+        const uint32_t flags = list->entsize_and_flags;
+        const bool small = (flags & 0x80000000u) != 0;
+        const uint32_t entsize = flags & 0xFFFFu;
+        const size_t minimum = small ? 12u : sizeof(RawObjcMethod);
+        if (entsize < minimum || entsize > 4096u || list->count > 100000u) return;
+        if (list->count > (SIZE_MAX - sizeof(RawObjcMethodList)) / entsize) return;
+        const size_t bytes = sizeof(RawObjcMethodList) + static_cast<size_t>(list->count) * entsize;
+        if (!image_readable(list, bytes)) return;
+        load_raw_method_list(target, address);
+    };
+    size_t categories = 0, categories_without_class = 0, categories_invalid = 0;
     for (const char* seg_name : {"__DATA_CONST", "__DATA"}) {
         if (const auto* sec = img.parsed.find_section(seg_name, "__objc_catlist")) {
-            auto** cats = reinterpret_cast<RawObjcCategory**>(img.vm_to_host(sec->addr));
             const size_t cnt = sec->size / sizeof(RawObjcCategory*);
+            auto** cats = reinterpret_cast<RawObjcCategory**>(img.vm_to_host(sec->addr));
+            if (!cats || sec->size % sizeof(RawObjcCategory*) != 0 || !image_readable(cats, sec->size)) {
+                categories_invalid += cnt;
+                MLR_LOGW(kTag, "Skipping invalid __objc_catlist section %s (addr 0x%llx size 0x%llx)",
+                         seg_name, static_cast<unsigned long long>(sec->addr),
+                         static_cast<unsigned long long>(sec->size));
+                continue;
+            }
             for (size_t i = 0; i < cnt; ++i) {
                 const RawObjcCategory* cat = cats[i];
                 if (!cat) continue;
-                const char* cat_name = "?"; // Do not dereference guest category-name pointers here.
-                ObjcClass* target = cat->cls ? normalize_class(reinterpret_cast<void*>(cat->cls)) : nullptr;
-                if (!target) {
-                    ++categories_without_class;
-                    MLR_LOGW(kTag, "ObjC category (name ptr %p) on a class that is not loaded (cls %p): its methods are not "
-                             "attached", reinterpret_cast<void*>(cat->name), reinterpret_cast<void*>(cat->cls));
+                if (!image_readable(cat, sizeof(RawObjcCategory))) {
+                    ++categories_invalid;
+                    MLR_LOGW(kTag, "Skipping ObjC category %zu: metadata pointer %p is outside readable image data",
+                             i, static_cast<const void*>(cat));
                     continue;
                 }
-                load_raw_method_list(target, cat->instance_methods);
-                if (target->isa) load_raw_method_list(target->isa, cat->class_methods);
+                ObjcClass* target = known_class(cat->cls);
+                if (!target) {
+                    ++categories_without_class;
+                    MLR_LOGW(kTag, "ObjC category (name ptr %p) references an unknown class pointer %p; methods skipped",
+                             reinterpret_cast<void*>(cat->name), reinterpret_cast<void*>(cat->cls));
+                    continue;
+                }
+                attach_checked_methods(target, cat->instance_methods);
+                if (target->isa) attach_checked_methods(target->isa, cat->class_methods);
                 ++categories;
                 MLR_LOGI(kTag, "ObjC category attached to %s (name ptr %p)",
                          target->name ? target->name : "?", reinterpret_cast<void*>(cat->name));
             }
         }
+    }
+    if (categories_invalid) {
+        MLR_LOGW(kTag, "ObjC categories: skipped %zu entries with invalid metadata or method-list ranges",
+                 categories_invalid);
     }
     if (categories || categories_without_class) {
         MLR_LOGI(kTag, "ObjC categories: %zu attached, %zu without a class", categories, categories_without_class);
