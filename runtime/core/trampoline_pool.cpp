@@ -55,7 +55,7 @@ uint32_t g_data_ids[kDataSlots];
 constexpr uint32_t kFastLogged = 1u << 16;
 static std::atomic<bool> g_logged_fast[kFastLogged];
 
-extern "C" void mlr_on_unresolved_call(uint32_t id, uintptr_t lr, uint64_t x0, uint64_t x1) {
+extern "C" void mlr_on_unresolved_call(uint32_t id, uintptr_t lr, uint64_t x0, uint64_t x1, uint64_t x2, uint64_t x3) {
     if (id < kFastLogged && g_logged_fast[id].load(std::memory_order_relaxed)) return;
     std::string lib = "?";
     std::string sym = "?";
@@ -72,11 +72,13 @@ extern "C" void mlr_on_unresolved_call(uint32_t id, uintptr_t lr, uint64_t x0, u
     if (first_hit) {
         char thread_name[17] = {};
         ::prctl(PR_GET_NAME, thread_name, 0, 0, 0);
-        MLR_LOGW(kTag, "CALL UNRESOLVED [%s] %s (LR=0x%llx, x0=0x%llx, x1=0x%llx) on thread %d '%s'",
+        MLR_LOGW(kTag, "CALL UNRESOLVED [%s] %s (LR=0x%llx, x0=0x%llx, x1=0x%llx, x2=0x%llx, x3=0x%llx) on thread %d '%s'",
                  lib.c_str(), sym.c_str(),
                  static_cast<unsigned long long>(lr),
                  static_cast<unsigned long long>(x0),
                  static_cast<unsigned long long>(x1),
+                 static_cast<unsigned long long>(x2),
+                 static_cast<unsigned long long>(x3),
                  static_cast<int>(::gettid()), thread_name);
     }
 }
@@ -93,8 +95,10 @@ __asm__(
     "  mov x29, sp\n"
     "  stp x2, x3, [sp, #16]\n"
     "  stp x4, x5, [sp, #32]\n"
-    "  mov x3, x1\n"   // arg3: orig x1
-    "  mov x2, x0\n"   // arg2: orig x0
+    "  mov x5, x3\n"   // arg5: original x3
+    "  mov x4, x2\n"   // arg4: original x2
+    "  mov x3, x1\n"   // arg3: original x1
+    "  mov x2, x0\n"   // arg2: original x0
     "  mov x1, x30\n"  // arg1: caller LR
     "  mov w0, w16\n"  // arg0: stub id
     "  bl  mlr_on_unresolved_call\n"
