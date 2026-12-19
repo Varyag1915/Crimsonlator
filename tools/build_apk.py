@@ -36,6 +36,8 @@ OUT_APK = ROOT / "work" / "Machlator.apk"
 VARIANTS = {
     "ludashi": ("com.ludashi.benchmark", "Machlator LD", "ld", ROOT / "work" / "Machlator-ludashi.apk"),
     "pubg": ("com.tencent.ig", "Machlator PG", "pg", ROOT / "work" / "Machlator-pubg.apk"),
+    # Isolated package for the Crimson Desert runtime test; signed with the per-build debug key.
+    "crimson_test": ("com.varyag.crimsonlator.test", "Crimsonlator Test", "ld", ROOT / "work" / "Machlator-test.apk"),
 }
 # Object files and dependency lists survive between builds (WORK is wiped every time): only translation units whose
 # source, headers or flags changed are compiled again.
