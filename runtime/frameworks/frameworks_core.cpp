@@ -1382,6 +1382,20 @@ void* swift_get_objc_class_from_metadata_shim(void* metadata) {
     // Imported Objective-C class metadata is already represented by the ObjC Class object in this runtime.
     return metadata;
 }
+void swift_once_shim(uint64_t* predicate, void (*initializer)()) {
+    if (!predicate || !initializer) return;
+    std::atomic_ref<uint64_t> state(*predicate);
+    constexpr uint64_t kUninitialized = UINT64_MAX;
+    constexpr uint64_t kInitializing = UINT64_MAX - 1;
+    uint64_t expected = kUninitialized;
+    if (state.compare_exchange_strong(expected, kInitializing, std::memory_order_acq_rel,
+                                      std::memory_order_acquire)) {
+        initializer(); // Mach-O guest code is mapped executable in this ARM64 process.
+        state.store(0, std::memory_order_release);
+        return;
+    }
+    while (state.load(std::memory_order_acquire) == kInitializing) std::this_thread::yield();
+}
 
 void ensure_directory_exists_shim(const std::string& path) {
     std::string prefix;
@@ -6838,6 +6852,7 @@ void register_framework_shims(loader::SymbolResolver& resolver) {
     resolver.register_host_symbol("_swift_unknownObjectRelease", reinterpret_cast<void*>(&swift_unknown_object_release_shim));
     resolver.register_host_symbol("_swift_getObjCClassFromMetadata",
                                   reinterpret_cast<void*>(&swift_get_objc_class_from_metadata_shim));
+    resolver.register_host_symbol("_swift_once", reinterpret_cast<void*>(&swift_once_shim));
     reg_cf_str_ptr("Foundation", "_NSCocoaErrorDomain", &g_cocoa_err);
     reg_cf_str_ptr("Foundation", "_NSPOSIXErrorDomain", &g_posix_err);
     reg_cf_str_ptr("Foundation", "_NSOSStatusErrorDomain", &g_osstatus_err);
