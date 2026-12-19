@@ -9,6 +9,8 @@ on:
     branches: [main]
   workflow_dispatch:
   workflow_call:
+  push:
+    branches: [crimson-desert-objc-minimal]
 
 permissions:
   contents: read
@@ -52,7 +54,7 @@ jobs:
   # A signed Android test build for this PR only. It is an artifact, not a GitHub Release.
   # Use the repository's existing release key so it can update the installed Machlator.
   build-test-apk:
-    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' || github.event_name == 'push'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
