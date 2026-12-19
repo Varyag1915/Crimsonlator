@@ -73,7 +73,7 @@ jobs:
       - name: Build isolated Crimsonlator test APK
         env:
           MACHLATOR_FULL_SPEED: "1"
-        run: python3 tools/build_apk.py --accept-licenses --crimson-test
+        run: python3 tools/build_apk.py --accept-licenses --crimson_test
 
       - name: Prepare artifact
         run: |
