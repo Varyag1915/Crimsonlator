@@ -1384,17 +1384,16 @@ void* swift_get_objc_class_from_metadata_shim(void* metadata) {
 }
 void swift_once_shim(uint64_t* predicate, void (*initializer)()) {
     if (!predicate || !initializer) return;
-    std::atomic_ref<uint64_t> state(*predicate);
     constexpr uint64_t kUninitialized = UINT64_MAX;
     constexpr uint64_t kInitializing = UINT64_MAX - 1;
     uint64_t expected = kUninitialized;
-    if (state.compare_exchange_strong(expected, kInitializing, std::memory_order_acq_rel,
-                                      std::memory_order_acquire)) {
+    if (__atomic_compare_exchange_n(predicate, &expected, kInitializing, false, __ATOMIC_ACQ_REL,
+                                    __ATOMIC_ACQUIRE)) {
         initializer(); // Mach-O guest code is mapped executable in this ARM64 process.
-        state.store(0, std::memory_order_release);
+        __atomic_store_n(predicate, uint64_t{0}, __ATOMIC_RELEASE);
         return;
     }
-    while (state.load(std::memory_order_acquire) == kInitializing) std::this_thread::yield();
+    while (__atomic_load_n(predicate, __ATOMIC_ACQUIRE) == kInitializing) std::this_thread::yield();
 }
 
 void ensure_directory_exists_shim(const std::string& path) {
@@ -1425,7 +1424,7 @@ void* foundation_search_path_for_directories(uint64_t directory, uint64_t domain
     objc::release_object(static_cast<objc::ObjcObject*>(string)); // NSArray owns its retained element
     MLR_LOGI(kTag, "NSSearchPathForDirectoriesInDomains(%llu) -> %s",
              static_cast<unsigned long long>(directory), path.c_str());
-    return objc::autorelease_owed(array);
+    return objc::autorelease_owed(static_cast<objc::ObjcObject*>(array));
 }
 
 // CFArrayApplyFunction(array, CFRange{location, length}, applier, context): the range arrives in x1 / x2. InControl's
