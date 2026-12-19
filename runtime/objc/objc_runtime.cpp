@@ -2893,6 +2893,9 @@ void register_objc_runtime(loader::SymbolResolver& resolver) {
     // objc4's objc_opt_new: [cls new] (first seen: Stray 1.5 makes its objects with it; unresolved, they were nil and
     // the application never got a delegate).
     reg("_objc_opt_new", +[](ObjcClass* cls) -> void* { return cls ? ns_new(cls, nullptr) : nullptr; });
+    // objc4 fast-path helpers used by Swift/Clang-generated entry code.
+    reg("_objc_opt_self", +[](void* obj) -> void* { return obj; });
+    reg("_objc_allocWithZone", &rt_objc_alloc);
     reg("_objc_retain", &rt_objc_retain);
     reg("_objc_release", &rt_objc_release);
     reg("_objc_autorelease", &rt_objc_autorelease);
@@ -2911,6 +2914,9 @@ void register_objc_runtime(loader::SymbolResolver& resolver) {
     reg("_objc_copyCppObjectAtomic", &rt_objc_copyCppObjectAtomic);
     reg("_objc_autoreleasePoolPush", &rt_objc_autoreleasePoolPush);
     reg("_objc_autoreleasePoolPop", &rt_objc_autoreleasePoolPop);
+    // Some Mach-O images import these runtime entry points with the extra leading underscore.
+    reg("__objc_autoreleasePoolPush", &rt_objc_autoreleasePoolPush);
+    reg("__objc_autoreleasePoolPop", &rt_objc_autoreleasePoolPop);
     reg("_objc_storeStrong", &rt_objc_storeStrong);
     // __weak variables (Control's input.dylib imports them; until 0.1.69 they were unresolved).
     reg("_objc_storeWeak", +[](void** slot, void* obj) -> void* { return weak_store(slot, obj); });
