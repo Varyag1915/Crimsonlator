@@ -2661,18 +2661,19 @@ void register_macho_objc_metadata(const loader::LoadedImage& img) {
             for (size_t i = 0; i < cnt; ++i) {
                 const RawObjcCategory* cat = cats[i];
                 if (!cat) continue;
-                const char* cat_name = cat->name ? reinterpret_cast<const char*>(cat->name) : "?";
+                const char* cat_name = "?"; // Do not dereference guest category-name pointers here.
                 ObjcClass* target = cat->cls ? normalize_class(reinterpret_cast<void*>(cat->cls)) : nullptr;
                 if (!target) {
                     ++categories_without_class;
-                    MLR_LOGW(kTag, "ObjC category (%s) on a class that is not loaded (cls %p): its methods are not "
-                             "attached", cat_name, reinterpret_cast<void*>(cat->cls));
+                    MLR_LOGW(kTag, "ObjC category (name ptr %p) on a class that is not loaded (cls %p): its methods are not "
+                             "attached", reinterpret_cast<void*>(cat->name), reinterpret_cast<void*>(cat->cls));
                     continue;
                 }
                 load_raw_method_list(target, cat->instance_methods);
                 if (target->isa) load_raw_method_list(target->isa, cat->class_methods);
                 ++categories;
-                MLR_LOGI(kTag, "ObjC category %s(%s) attached", target->name ? target->name : "?", cat_name);
+                MLR_LOGI(kTag, "ObjC category attached to %s (name ptr %p)",
+                         target->name ? target->name : "?", reinterpret_cast<void*>(cat->name));
             }
         }
     }
@@ -2721,7 +2722,7 @@ void register_macho_objc_metadata(const loader::LoadedImage& img) {
             for (size_t i = 0; cats && i < sec->size / sizeof(void*); ++i) {
                 if (!cats[i] || !cats[i]->cls) continue;
                 call_load(normalize_class(reinterpret_cast<void*>(cats[i]->cls)), cats[i]->class_methods,
-                          cats[i]->name ? reinterpret_cast<const char*>(cats[i]->name) : "?");
+                          "?" /* avoid dereferencing guest category-name pointer */);
             }
         }
     }
