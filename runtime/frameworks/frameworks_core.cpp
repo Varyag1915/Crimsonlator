@@ -1304,6 +1304,11 @@ constexpr uint64_t kSwiftBridgePointerMask = 0x0FFFFFFFFFFFFFFFULL;
 constexpr uint64_t kSwiftCocoaFastUtf8 = 0x4000000000000000ULL;
 constexpr uint64_t kSwiftStringAsciiNfc = 0xC000000000000000ULL;
 
+// Swift's macOS ARM64 runtime imports this data symbol when unboxing Objective-C objects.
+// Keep the mask wide enough for Machlator's Android host pointers (which are below 0x0000800000000000),
+// while clearing the low three alignment bits exactly as the macOS ARM64 Swift ABI does.
+alignas(uintptr_t) uintptr_t g_swift_isa_mask = 0x00007ffffffffff8ULL;
+
 void swift_array_storage_shim_dtor(objc::ObjcObject* raw) {
     auto* s = reinterpret_cast<SwiftArrayStorageShim*>(raw);
     if (s->shim_kind != kSwiftStorageStrings) return;
@@ -6849,6 +6854,7 @@ void register_framework_shims(loader::SymbolResolver& resolver) {
     resolver.register_host_symbol("_swift_bridgeObjectRelease", reinterpret_cast<void*>(&swift_bridge_object_release));
     resolver.register_host_symbol("_swift_release", reinterpret_cast<void*>(&swift_release_shim));
     resolver.register_host_symbol("_swift_unknownObjectRelease", reinterpret_cast<void*>(&swift_unknown_object_release_shim));
+    resolver.register_host_symbol("_swift_isaMask", reinterpret_cast<void*>(&g_swift_isa_mask));
     resolver.register_host_symbol("_swift_getObjCClassFromMetadata",
                                   reinterpret_cast<void*>(&swift_get_objc_class_from_metadata_shim));
     resolver.register_host_symbol("_swift_once", reinterpret_cast<void*>(&swift_once_shim));
