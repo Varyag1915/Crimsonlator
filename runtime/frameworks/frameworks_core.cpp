@@ -1285,6 +1285,130 @@ const void* cf_array_get_value(void* arr_raw, long idx) {
     if (!arr || idx < 0 || static_cast<size_t>(idx) >= arr->items.size()) return nullptr;
     return arr->items[static_cast<size_t>(idx)];
 }
+
+// --- Narrow Swift ABI bridge for Foundation path strings -----------------------------------------------
+// The macOS executable uses Array<String> / String.utf8CString while resolving its Application Support path.
+// Machlator does not ship libswiftCore, so these ABI entry points provide the exact small subset needed here.
+// Storage follows Swift's 64-bit _ContiguousArrayStorage layout: HeapObject, _ArrayBody, then tail elements.
+struct SwiftArrayStorageShim : objc::ObjcObject {
+    uint64_t shim_kind;             // our release discriminator; Swift ARC calls are routed below
+    int64_t count;                  // _ArrayBody.count (+16)
+    uint64_t capacity_and_flags;    // _ArrayBody._capacityAndFlags (+24)
+    alignas(8) uint8_t elements[1];// first element (+32)
+};
+static_assert(offsetof(SwiftArrayStorageShim, elements) == 32);
+constexpr uint64_t kSwiftStorageStrings = 0x5354524152524159ULL;
+constexpr uint64_t kSwiftStorageBytes = 0x4259544541525241ULL;
+constexpr uint64_t kSwiftBridgePointerMask = 0x0FFFFFFFFFFFFFFFULL;
+constexpr uint64_t kSwiftCocoaFastUtf8 = 0x4000000000000000ULL;
+constexpr uint64_t kSwiftStringAsciiNfc = 0xC000000000000000ULL;
+
+void swift_array_storage_shim_dtor(objc::ObjcObject* raw) {
+    auto* s = static_cast<SwiftArrayStorageShim*>(raw);
+    if (s->shim_kind != kSwiftStorageStrings) return;
+    auto* words = reinterpret_cast<uint64_t*>(s->elements);
+    for (int64_t i = 0; i < s->count; ++i) {
+        void* value = reinterpret_cast<void*>(words[static_cast<size_t>(i) * 2 + 1] & kSwiftBridgePointerMask);
+        if (value) objc::release_object(static_cast<objc::ObjcObject*>(value));
+    }
+}
+
+SwiftArrayStorageShim* swift_make_array_storage(size_t count, size_t element_size, uint64_t kind) {
+    const size_t bytes = offsetof(SwiftArrayStorageShim, elements) + std::max<size_t>(1, count * element_size);
+    auto* cls = objc::lookup_class("NSObject");
+    auto* s = static_cast<SwiftArrayStorageShim*>(objc::alloc_object(cls, bytes));
+    s->shim_kind = kind;
+    s->count = static_cast<int64_t>(count);
+    s->capacity_and_flags = static_cast<uint64_t>(count) << 1; // elementTypeIsBridgedVerbatim = false
+    objc::set_object_dtor(s, &swift_array_storage_shim_dtor);
+    return s;
+}
+
+struct SwiftStringValueShim {
+    uint64_t count_and_flags;
+    uint64_t bridge_object;
+};
+
+SwiftStringValueShim swift_make_string_value(void* ns_string) {
+    if (!ns_string) return {kSwiftStringAsciiNfc, 0};
+    const std::string utf8 = extract_cfstring(ns_string);
+    bool ascii = std::all_of(utf8.begin(), utf8.end(), [](unsigned char ch) { return ch < 0x80; });
+    objc::retain_object(static_cast<objc::ObjcObject*>(ns_string));
+    const uint64_t flags = (ascii ? kSwiftStringAsciiNfc : 0x4000000000000000ULL);
+    const uint64_t object = reinterpret_cast<uintptr_t>(ns_string) | kSwiftCocoaFastUtf8;
+    return {flags | static_cast<uint64_t>(utf8.size()), object};
+}
+
+void* swift_array_unconditionally_bridge_from_objc(void* array_raw, void* element_metadata) {
+    (void)element_metadata; // this call site is Array<String>; the element ABI is confirmed by its two-word String use
+    auto* array = static_cast<CFArrayObj*>(array_raw);
+    if (!array || array->items.empty()) {
+        MLR_LOGE(kTag, "Swift Array<String> bridge received nil/empty NSArray; refusing to fabricate a non-empty path");
+        return nullptr;
+    }
+    auto* storage = swift_make_array_storage(array->items.size(), sizeof(SwiftStringValueShim), kSwiftStorageStrings);
+    auto* values = reinterpret_cast<SwiftStringValueShim*>(storage->elements);
+    for (size_t i = 0; i < array->items.size(); ++i) values[i] = swift_make_string_value(array->items[i]);
+    MLR_LOGI(kTag, "Swift ABI: bridged NSArray(%zu) to Array<String> storage %p", array->items.size(), storage);
+    return storage;
+}
+
+void* swift_string_utf8_cstrings(uint64_t count_and_flags, uint64_t bridge_object) {
+    (void)count_and_flags;
+    void* ns_string = reinterpret_cast<void*>(static_cast<uintptr_t>(bridge_object) & kSwiftBridgePointerMask);
+    const std::string utf8 = ns_string ? extract_cfstring(ns_string) : std::string();
+    auto* storage = swift_make_array_storage(utf8.size() + 1, sizeof(int8_t), kSwiftStorageBytes);
+    std::memcpy(storage->elements, utf8.c_str(), utf8.size() + 1);
+    return storage;
+}
+
+void* swift_bridge_object_retain(void* raw) {
+    const uintptr_t tagged = reinterpret_cast<uintptr_t>(raw);
+    void* object = reinterpret_cast<void*>(tagged & kSwiftBridgePointerMask);
+    if (object) objc::retain_object(static_cast<objc::ObjcObject*>(object));
+    return raw;
+}
+void swift_bridge_object_release(void* raw) {
+    const uintptr_t tagged = reinterpret_cast<uintptr_t>(raw);
+    void* object = reinterpret_cast<void*>(tagged & kSwiftBridgePointerMask);
+    if (object) objc::release_object(static_cast<objc::ObjcObject*>(object));
+}
+void swift_release_shim(void* raw) {
+    if (raw) objc::release_object(static_cast<objc::ObjcObject*>(raw));
+}
+void swift_unknown_object_release_shim(void* raw) { swift_bridge_object_release(raw); }
+
+void ensure_directory_exists_shim(const std::string& path) {
+    std::string prefix;
+    for (size_t i = 0; i < path.size(); ++i) {
+        prefix.push_back(path[i]);
+        if (path[i] == '/' || i + 1 == path.size()) {
+            if (!prefix.empty()) ::mkdir(prefix.c_str(), 0700);
+        }
+    }
+}
+
+void* foundation_search_path_for_directories(uint64_t directory, uint64_t domain_mask, bool expand_tilde) {
+    (void)domain_mask;
+    (void)expand_tilde;
+    std::string path = g_docs_dir.empty() ? std::string("/tmp") : g_docs_dir;
+    switch (directory) {
+        case 14: path += "/Library/Application Support"; break; // NSApplicationSupportDirectory
+        case 13: path += "/Library/Caches"; break;               // NSCachesDirectory
+        case 5:  path += "/Library"; break;                      // NSLibraryDirectory
+        case 9:  break;                                          // NSDocumentDirectory
+        default: break;
+    }
+    ensure_directory_exists_shim(path);
+    auto* string = make_nsstring(path);
+    const void* values[] = {string};
+    void* array = cf_array_create(nullptr, values, 1, reinterpret_cast<void*>(1));
+    objc::release_object(static_cast<objc::ObjcObject*>(string)); // NSArray owns its retained element
+    MLR_LOGI(kTag, "NSSearchPathForDirectoriesInDomains(%llu) -> %s",
+             static_cast<unsigned long long>(directory), path.c_str());
+    return objc::autorelease_owed(array);
+}
+
 // CFArrayApplyFunction(array, CFRange{location, length}, applier, context): the range arrives in x1 / x2. InControl's
 // native plugin (DREDGE) walks a gamepad's elements with it; unresolved, the pad had no buttons and no axes for it.
 void cf_array_apply(void* arr_raw, long location, long length, void (*applier)(const void*, void*), void* ctx) {
@@ -6696,6 +6820,17 @@ void register_framework_shims(loader::SymbolResolver& resolver) {
     };
     reg_fd("_NSLog", &darwin_nslog);
     reg_fd("_NSTemporaryDirectory", &foundation_temp_dir);
+    reg_fd("_NSSearchPathForDirectoriesInDomains", &foundation_search_path_for_directories);
+    resolver.register_host_symbol("_$sSa10FoundationE36_unconditionallyBridgeFromObjectiveCySayxGSo7NSArrayCSgFZ",
+                                  reinterpret_cast<void*>(&swift_array_unconditionally_bridge_from_objc));
+    resolver.register_host_symbol("_$sSS10FoundationE36_unconditionallyBridgeFromObjectiveCySSSo8NSStringCSgFZ",
+                                  reinterpret_cast<void*>(&swift_make_string_value));
+    resolver.register_host_symbol("_$sSS11utf8CStrings15ContiguousArrayVys4Int8VGvg",
+                                  reinterpret_cast<void*>(&swift_string_utf8_cstrings));
+    resolver.register_host_symbol("_swift_bridgeObjectRetain", reinterpret_cast<void*>(&swift_bridge_object_retain));
+    resolver.register_host_symbol("_swift_bridgeObjectRelease", reinterpret_cast<void*>(&swift_bridge_object_release));
+    resolver.register_host_symbol("_swift_release", reinterpret_cast<void*>(&swift_release_shim));
+    resolver.register_host_symbol("_swift_unknownObjectRelease", reinterpret_cast<void*>(&swift_unknown_object_release_shim));
     reg_cf_str_ptr("Foundation", "_NSCocoaErrorDomain", &g_cocoa_err);
     reg_cf_str_ptr("Foundation", "_NSPOSIXErrorDomain", &g_posix_err);
     reg_cf_str_ptr("Foundation", "_NSOSStatusErrorDomain", &g_osstatus_err);
