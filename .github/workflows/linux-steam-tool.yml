@@ -79,11 +79,11 @@ jobs:
         run: |
           mkdir -p out
           cp work/Machlator-test.apk out/Crimsonlator-Test.apk
-          sha256sum out/Machlator-test.apk
+          sha256sum out/Crimsonlator-Test.apk
 
       - uses: actions/upload-artifact@v4
         with:
           name: crimson-desert-machlator-test-apk
-          path: out/Machlator-test.apk
+          path: out/Crimsonlator-Test.apk
           if-no-files-found: error
           retention-days: 14
