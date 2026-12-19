@@ -1290,7 +1290,8 @@ const void* cf_array_get_value(void* arr_raw, long idx) {
 // The macOS executable uses Array<String> / String.utf8CString while resolving its Application Support path.
 // Machlator does not ship libswiftCore, so these ABI entry points provide the exact small subset needed here.
 // Storage follows Swift's 64-bit _ContiguousArrayStorage layout: HeapObject, _ArrayBody, then tail elements.
-struct SwiftArrayStorageShim : objc::ObjcObject {
+struct SwiftArrayStorageShim {
+    void* isa;                      // same first word as objc::ObjcObject / Swift HeapObject metadata
     uint64_t shim_kind;             // our release discriminator; Swift ARC calls are routed below
     int64_t count;                  // _ArrayBody.count (+16)
     uint64_t capacity_and_flags;    // _ArrayBody._capacityAndFlags (+24)
@@ -1304,7 +1305,7 @@ constexpr uint64_t kSwiftCocoaFastUtf8 = 0x4000000000000000ULL;
 constexpr uint64_t kSwiftStringAsciiNfc = 0xC000000000000000ULL;
 
 void swift_array_storage_shim_dtor(objc::ObjcObject* raw) {
-    auto* s = static_cast<SwiftArrayStorageShim*>(raw);
+    auto* s = reinterpret_cast<SwiftArrayStorageShim*>(raw);
     if (s->shim_kind != kSwiftStorageStrings) return;
     auto* words = reinterpret_cast<uint64_t*>(s->elements);
     for (int64_t i = 0; i < s->count; ++i) {
@@ -1316,11 +1317,11 @@ void swift_array_storage_shim_dtor(objc::ObjcObject* raw) {
 SwiftArrayStorageShim* swift_make_array_storage(size_t count, size_t element_size, uint64_t kind) {
     const size_t bytes = offsetof(SwiftArrayStorageShim, elements) + std::max<size_t>(1, count * element_size);
     auto* cls = objc::lookup_class("NSObject");
-    auto* s = static_cast<SwiftArrayStorageShim*>(objc::alloc_object(cls, bytes));
+    auto* s = reinterpret_cast<SwiftArrayStorageShim*>(objc::alloc_object(cls, bytes));
     s->shim_kind = kind;
     s->count = static_cast<int64_t>(count);
     s->capacity_and_flags = static_cast<uint64_t>(count) << 1; // elementTypeIsBridgedVerbatim = false
-    objc::set_object_dtor(s, &swift_array_storage_shim_dtor);
+    objc::set_object_dtor(reinterpret_cast<objc::ObjcObject*>(s), &swift_array_storage_shim_dtor);
     return s;
 }
 
