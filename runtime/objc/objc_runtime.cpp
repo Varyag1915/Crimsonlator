@@ -2677,19 +2677,21 @@ void register_macho_objc_metadata(const loader::LoadedImage& img) {
         }
         return nullptr;
     };
-    auto attach_checked_methods = [&image_readable](ObjcClass* target, uint64_t address) {
-        if (!target || !address) return;
+    auto valid_method_list = [&image_readable](uint64_t address) -> const RawObjcMethodList* {
+        if (!address) return nullptr;
         const auto* list = reinterpret_cast<const RawObjcMethodList*>(address);
-        if (!image_readable(list, sizeof(RawObjcMethodList))) return;
+        if (!image_readable(list, sizeof(RawObjcMethodList))) return nullptr;
         const uint32_t flags = list->entsize_and_flags;
         const bool small = (flags & 0x80000000u) != 0;
         const uint32_t entsize = flags & 0xFFFFu;
         const size_t minimum = small ? 12u : sizeof(RawObjcMethod);
-        if (entsize < minimum || entsize > 4096u || list->count > 100000u) return;
-        if (list->count > (SIZE_MAX - sizeof(RawObjcMethodList)) / entsize) return;
+        if (entsize < minimum || entsize > 4096u || list->count > 100000u) return nullptr;
+        if (list->count > (SIZE_MAX - sizeof(RawObjcMethodList)) / entsize) return nullptr;
         const size_t bytes = sizeof(RawObjcMethodList) + static_cast<size_t>(list->count) * entsize;
-        if (!image_readable(list, bytes)) return;
-        load_raw_method_list(target, address);
+        return image_readable(list, bytes) ? list : nullptr;
+    };
+    auto attach_checked_methods = [&valid_method_list](ObjcClass* target, uint64_t address) {
+        if (target && valid_method_list(address)) load_raw_method_list(target, address);
     };
     size_t categories = 0, categories_without_class = 0, categories_invalid = 0;
     for (const char* seg_name : {"__DATA_CONST", "__DATA"}) {
@@ -2773,10 +2775,24 @@ void register_macho_objc_metadata(const loader::LoadedImage& img) {
     for (const char* seg_name : {"__DATA_CONST", "__DATA"}) {
         if (const auto* sec = img.parsed.find_section(seg_name, "__objc_nlcatlist")) {
             auto** cats = reinterpret_cast<RawObjcCategory**>(img.vm_to_host(sec->addr));
-            for (size_t i = 0; cats && i < sec->size / sizeof(void*); ++i) {
-                if (!cats[i] || !cats[i]->cls) continue;
-                call_load(normalize_class(reinterpret_cast<void*>(cats[i]->cls)), cats[i]->class_methods,
-                          "?" /* avoid dereferencing guest category-name pointer */);
+            if (!cats || sec->size % sizeof(RawObjcCategory*) != 0 || !image_readable(cats, sec->size)) {
+                MLR_LOGW(kTag, "Skipping invalid __objc_nlcatlist section %s (addr 0x%llx size 0x%llx)",
+                         seg_name, static_cast<unsigned long long>(sec->addr),
+                         static_cast<unsigned long long>(sec->size));
+                continue;
+            }
+            const size_t count = sec->size / sizeof(RawObjcCategory*);
+            for (size_t i = 0; i < count; ++i) {
+                const RawObjcCategory* cat = cats[i];
+                if (!cat || !image_readable(cat, sizeof(RawObjcCategory))) continue;
+                ObjcClass* target = known_class(cat->cls);
+                if (!target) {
+                    MLR_LOGW(kTag, "Skipping +load for ObjC category %zu: unknown class pointer %p",
+                             i, reinterpret_cast<void*>(cat->cls));
+                    continue;
+                }
+                if (!valid_method_list(cat->class_methods)) continue;
+                call_load(target, cat->class_methods, "?" /* do not dereference guest category-name pointer */);
             }
         }
     }
