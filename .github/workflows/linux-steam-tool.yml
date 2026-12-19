@@ -52,7 +52,7 @@ jobs:
   # A signed Android test build for this PR only. It is an artifact, not a GitHub Release.
   # Use the repository's existing release key so it can update the installed Machlator.
   build-test-apk:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
