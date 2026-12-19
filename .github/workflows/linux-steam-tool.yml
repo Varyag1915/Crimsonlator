@@ -6,11 +6,9 @@ name: Linux Steam compatibility tool
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, crimson-desert-objc-minimal]
   workflow_dispatch:
   workflow_call:
-  push:
-    branches: [crimson-desert-objc-minimal]
 
 permissions:
   contents: read
